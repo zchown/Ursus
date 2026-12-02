@@ -428,10 +428,10 @@ pub fn evaluate(stack: *NNUEStack, side_to_move: utils.Color, gs: *const brd.Gam
     }
     for (&hl3) |*v| v.* = std.math.clamp(v.*, 0.0, 1.0);
 
-    var out: f32 = l3_biases_f[bucket];
-    for (0..l3_size) |o| out += l3_weights_f[bucket][o] * hl3[o];
+    var dot: f32 = 0.0;
+    for (0..l3_size) |o| dot += l3_weights_f[bucket][o] * hl3[o];
+    const out = l3_biases_f[bucket] + dot;
 
     const scaled = @round(out * EVAL_SCALE);
     return @intFromFloat(std.math.clamp(scaled, -32000.0, 32000.0));
 }
-
