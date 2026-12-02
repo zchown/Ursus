@@ -392,7 +392,8 @@ pub const UciProtocol = struct {
     }
 
     fn handleUci(self: *UciProtocol) !void {
-        try respond("id name Ursus " ++ build_options.version ++ " " ++ @tagName(nnue.TARGET));
+        try respond("id name Ursus " ++ build_options.version);
+        // try respond("id name Ursus " ++ build_options.version ++ " " ++ @tagName(nnue.TARGET));
         try respond("id author Zander");
 
         try respond("option name Ponder type check default false");

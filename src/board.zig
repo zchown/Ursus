@@ -473,7 +473,7 @@ pub const GameState = struct {
         self.black_ks_rook_file = 7;
         self.black_qs_rook_file = 0;
         self.nnue_stack.current = 0;
-        self.nnue_stack.finny.reset();
+        // self.nnue_stack.finny.reset();
         self.cur_position.reinitZobrist(self.to_move);
     }
 
@@ -488,7 +488,7 @@ pub const GameState = struct {
         self.black_qs_rook_file = other.black_qs_rook_file;
         @memcpy(self.history[0..other.ply], other.history[0..other.ply]);
         self.nnue_stack.current = other.nnue_stack.current;
-        self.nnue_stack.finny.reset();
+        // self.nnue_stack.finny.reset();
         self.refreshNNUE();
     }
 
@@ -726,7 +726,8 @@ pub const GameState = struct {
     }
 
     pub fn refreshNNUE(self: *GameState) void {
-        nnue.refreshAccumulator(self, self.nnue_stack.top());
+        // nnue.refreshAccumulator(self, self.nnue_stack.top());
+        nnue.refreshStack(&self.nnue_stack, self);
     }
 
     pub fn evaluateNNUE(self: *GameState) i32 {
