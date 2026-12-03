@@ -1760,7 +1760,9 @@ pub const Searcher = struct {
         else
             "";
 
-        stdout.print("info depth {d} seldepth {d} {s}{s} time {d} nodes {d} nps {d} tbhits {d} pv {s}\n", .{
+        const hashfull = self.tt_table.hashfull();
+
+        stdout.print("info depth {d} seldepth {d} {s}{s} time {d} nodes {d} nps {d} hashfull {d} tbhits {d} pv {s}\n", .{
             self.search_depth,
             self.seldepth,
             multipv_string,
@@ -1768,9 +1770,11 @@ pub const Searcher = struct {
             elapsed_ms,
             nodes,
             nps,
+            hashfull,
             tb_hits,
             pv_string,
         }) catch return;
+
         stdout.flush() catch {};
     }
 };

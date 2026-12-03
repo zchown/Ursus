@@ -228,6 +228,23 @@ pub const TranspositionTable = struct {
         self.age.store(0, .monotonic);
     }
 
+    pub fn hashfull(self: *TranspositionTable) usize {
+        const sample: usize = @min(self.num_buckets, 1000);
+        const current_age = self.getAge();
+        var used: usize = 0;
+
+        for (self.buckets[0..sample]) |*bucket| {
+            for (&bucket.entries) |*slot| {
+                const data = slot.loadPacked();
+                if (data == 0) continue;
+                const e = PackedEntry{ .data = data };
+                if (e.getAge() == current_age) used += 1;
+            }
+        }
+
+        return used * 1000 / (sample * TT_BUCKET_SLOTS);
+    }
+
     pub inline fn index(self: *TranspositionTable, hash: zob.ZobristKey) usize {
         return @as(usize, hash & (@as(zob.ZobristKey, self.num_buckets) - 1));
     }
