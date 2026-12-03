@@ -229,7 +229,7 @@ pub const TranspositionTable = struct {
     }
 
     pub fn hashfull(self: *TranspositionTable) usize {
-        const sample = @min(self.num_buckets, 1000);
+        const sample: usize = @min(self.num_buckets, 1000);
         const current_age = self.getAge();
         var used: usize = 0;
 
