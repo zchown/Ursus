@@ -82,6 +82,11 @@ fn kingBucket(view: utils.Color, view_king_sq: u8) usize {
     return KING_BUCKETS_BASE[rank * 4 + file];
 }
 
+const nnue_piece_to_index = [2][6]u8{
+    .{ 0, 1, 2, 3, 4, 5 },
+    .{ 6, 7, 8, 9, 10, 11 },
+};
+
 pub fn featureIndex(
     view: utils.Color,
     view_king_sq: u8,
@@ -92,7 +97,7 @@ pub fn featureIndex(
     const oriented_sq = orient(view, view_king_sq, sq);
     const king_bucket = kingBucket(view, view_king_sq);
     const is_enemy: usize = @intFromBool(piece_color != view);
-    const piece_index = is_enemy * utils.num_pieces + @as(usize, @intFromEnum(piece_type));
+    const piece_index: usize = nnue_piece_to_index[is_enemy][@intFromEnum(piece_type)];
     return king_bucket * features_per_bucket + piece_index * utils.num_squares + @as(usize, oriented_sq);
 }
 
@@ -591,4 +596,3 @@ pub fn evaluate(stack: *NNUEStack, side_to_move: utils.Color, gs: *const brd.Gam
     const scaled = @round(out * EVAL_SCALE);
     return @intFromFloat(std.math.clamp(scaled, -32000.0, 32000.0));
 }
-
