@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const root = @import("root.zig");
 const brd = root.brd;
 const mvs = root.moves;
@@ -392,8 +393,7 @@ pub const UciProtocol = struct {
     }
 
     fn handleUci(self: *UciProtocol) !void {
-        try respond("id name Ursus " ++ build_options.version);
-        // try respond("id name Ursus " ++ build_options.version ++ " " ++ @tagName(nnue.TARGET));
+        try respond("id name Ursus " ++ build_options.version ++ " " ++ @tagName(TARGET));
         try respond("id author Zander");
 
         try respond("option name Ponder type check default false");
@@ -890,4 +890,46 @@ const bench_positions = [_][]const u8{
     "2rr2k1/1p4bp/p1q1p1p1/4Pp1n/2PB4/1PN3P1/P3Q2P/2RR2K1 w - f6 0 20",
     "3br1k1/p1pn3p/1p3n2/5pNq/2P1p3/1PN3PP/P2Q1PB1/4R1K1 w - - 0 23",
     "2r2b2/5p2/5k2/p1r1pP2/P2pB3/1P3P2/K1P3R1/7R w - - 23 93",
+};
+
+const CpuTarget = enum {
+    avx512_vnni,
+    avx512,
+    avx_vnni,
+    avx2,
+    sdot,
+    neon,
+    sse2,
+    fallback,
+};
+
+const x86_avx2 = builtin.cpu.arch == .x86_64 and
+    std.Target.x86.featureSetHas(builtin.cpu.features, .avx2);
+const x86_avxvnni = builtin.cpu.arch == .x86_64 and
+    std.Target.x86.featureSetHas(builtin.cpu.features, .avxvnni);
+const x86_avx512 = builtin.cpu.arch == .x86_64 and
+    std.Target.x86.featureSetHas(builtin.cpu.features, .avx512f) and
+    std.Target.x86.featureSetHas(builtin.cpu.features, .avx512bw);
+const x86_avx512vnni = x86_avx512 and
+    std.Target.x86.featureSetHas(builtin.cpu.features, .avx512vnni);
+const arm_sdot = builtin.cpu.arch == .aarch64 and
+    std.Target.aarch64.featureSetHas(builtin.cpu.features, .dotprod);
+
+pub const TARGET: CpuTarget = blk: {
+    const cpu = builtin.cpu;
+    switch (cpu.arch) {
+        .x86_64 => {
+            if (x86_avx512vnni) break :blk .avx512_vnni;
+            if (x86_avx512) break :blk .avx512;
+            if (x86_avxvnni) break :blk .avx_vnni;
+            if (x86_avx2) break :blk .avx2;
+            if (std.Target.x86.featureSetHas(cpu.features, .sse2)) break :blk .sse2;
+        },
+        .aarch64 => {
+            if (arm_sdot) break :blk .sdot;
+            break :blk .neon;
+        },
+        else => {},
+    }
+    break :blk .fallback;
 };
