@@ -184,10 +184,28 @@ const embedded_nnue_bytes align(@alignOf(NetworkWeights)) =
 
 const net_weights: *const NetworkWeights = @ptrCast(&embedded_nnue_bytes);
 
+const vec_len: comptime_int = std.simd.suggestVectorLength(i16) orelse 8;
+const I16Vec = @Vector(vec_len, i16);
+const U16Vec = @Vector(vec_len, u16);
+const U8Vec = @Vector(vec_len, u8);
+
+const num_acc_vecs = hidden_size / vec_len;
+const num_pairwise_vecs = pairwise_size / vec_len;
+const num_l1_vecs = l1_size / vec_len;
+
+const Row = [num_acc_vecs]I16Vec;
+
+comptime {
+    std.debug.assert(hidden_size % vec_len == 0);
+    std.debug.assert(pairwise_size % vec_len == 0);
+    std.debug.assert(l2_size == 16);
+}
+
+var l1_weights_sparse: [NUM_OUTPUT_BUCKETS][l1_size][l2_size]i8 align(cache_line) = undefined;
 var l1_biases_f: [NUM_OUTPUT_BUCKETS][l2_size]f32 = undefined;
-var l2_weights_f: [NUM_OUTPUT_BUCKETS][l2_in_size][l3_size]f32 = undefined;
-var l2_biases_f: [NUM_OUTPUT_BUCKETS][l3_size]f32 = undefined;
-var l3_weights_f: [NUM_OUTPUT_BUCKETS][l3_size]f32 = undefined;
+var l2_weights_f: [NUM_OUTPUT_BUCKETS][l2_in_size][l3_size]f32 align(cache_line) = undefined;
+var l2_biases_f: [NUM_OUTPUT_BUCKETS][l3_size]f32 align(cache_line) = undefined;
+var l3_weights_f: [NUM_OUTPUT_BUCKETS][l3_size]f32 align(cache_line) = undefined;
 var l3_biases_f: [NUM_OUTPUT_BUCKETS]f32 = undefined;
 
 fn dequant(x: i32, scale: i64) f32 {
@@ -198,6 +216,10 @@ pub fn initWeights() void {
     const w = net_weights;
     for (0..NUM_OUTPUT_BUCKETS) |b| {
         for (0..l2_size) |o| {
+            for (0..l1_size) |j| {
+                const v = w.l1_weights[j][b][o];
+                l1_weights_sparse[b][j][o] = v;
+            }
             l1_biases_f[b][o] = dequant(w.l1_biases[b][o], l1_bias_scale);
         }
         for (0..l3_size) |o| {
@@ -211,43 +233,33 @@ pub fn initWeights() void {
     }
 }
 
+inline fn weightRow(feature_idx: usize) *const Row {
+    return @ptrCast(&net_weights.ft_weights[feature_idx]);
+}
+
 pub const Accumulator = struct {
     vals: [hidden_size]i16 align(cache_line),
 
+    inline fn vecs(self: *Accumulator) *Row {
+        return @ptrCast(&self.vals);
+    }
+
+    inline fn constVecs(self: *const Accumulator) *const Row {
+        return @ptrCast(&self.vals);
+    }
+
     fn addFeature(self: *Accumulator, feature_idx: usize) void {
-        const row = &net_weights.ft_weights[feature_idx];
-        for (&self.vals, row) |*v, w| v.* +%= w;
+        const dst = self.vecs();
+        const src = weightRow(feature_idx);
+        for (dst, src) |*d, s| d.* +%= s;
     }
 
     fn subFeature(self: *Accumulator, feature_idx: usize) void {
-        const row = &net_weights.ft_weights[feature_idx];
-        for (&self.vals, row) |*v, w| v.* -%= w;
+        const dst = self.vecs();
+        const src = weightRow(feature_idx);
+        for (dst, src) |*d, s| d.* -%= s;
     }
 };
-
-fn refreshPerspective(gs: *const brd.GameState, state: *NNUEState, view: utils.Color) void {
-    const c = @intFromEnum(view);
-    const king_sq: u8 = gs.cur_position.kingSquare(view);
-    state.king_squares[c] = king_sq;
-
-    const acc = &state.accumulators[c];
-    acc.vals = net_weights.ft_biases;
-
-    for (std.meta.tags(utils.Color)) |piece_color| {
-        for (std.meta.tags(utils.Pieces)) |piece| {
-            if (piece == .None) continue;
-            var bb = gs.cur_position.getPieceColorBoard(piece, piece_color);
-            while (bb != 0) {
-                const sq: u8 = @intCast(@ctz(bb));
-                acc.addFeature(featureIndex(view, king_sq, piece_color, piece, sq));
-                bb &= bb - 1;
-            }
-        }
-    }
-
-    state.needs_refresh[c] = false;
-    state.computed[c] = true;
-}
 
 const FeatureDelta = struct {
     color: utils.Color,
@@ -275,13 +287,80 @@ fn kingSlot(view: utils.Color, king_sq: u8) usize {
     return mirror * NUM_KING_BUCKETS + kingBucket(view, king_sq);
 }
 
+const num_finny_slots = 2 * NUM_KING_BUCKETS;
+
+const FinnyEntry = struct {
+    accumulator: Accumulator,
+    pieces: [utils.num_colors][utils.num_pieces]u64,
+};
+
+const FinnyTable = struct {
+    entries: [utils.num_colors][num_finny_slots]FinnyEntry,
+
+    pub fn reset(self: *FinnyTable) void {
+        for (&self.entries) |*per_view| {
+            for (per_view) |*entry| {
+                entry.accumulator.vals = net_weights.ft_biases;
+                entry.pieces = std.mem.zeroes([utils.num_colors][utils.num_pieces]u64);
+            }
+        }
+    }
+};
+
+fn refreshPerspective(
+    gs: *const brd.GameState,
+    state: *NNUEState,
+    finny: *FinnyTable,
+    view: utils.Color,
+) void {
+    const c = @intFromEnum(view);
+    const king_sq: u8 = gs.cur_position.kingSquare(view);
+    state.king_squares[c] = king_sq;
+
+    const entry = &finny.entries[c][kingSlot(view, king_sq)];
+
+    for (std.meta.tags(utils.Color)) |piece_color| {
+        const ci = @intFromEnum(piece_color);
+        for (std.meta.tags(utils.Pieces)) |piece| {
+            if (piece == .None) continue;
+            const pi = @intFromEnum(piece);
+
+            const current = gs.cur_position.getPieceColorBoard(piece, piece_color);
+            const cached = entry.pieces[ci][pi];
+            if (current == cached) continue;
+
+            var added = current & ~cached;
+            while (added != 0) {
+                const sq: u8 = @intCast(@ctz(added));
+                entry.accumulator.addFeature(featureIndex(view, king_sq, piece_color, piece, sq));
+                added &= added - 1;
+            }
+
+            var removed = cached & ~current;
+            while (removed != 0) {
+                const sq: u8 = @intCast(@ctz(removed));
+                entry.accumulator.subFeature(featureIndex(view, king_sq, piece_color, piece, sq));
+                removed &= removed - 1;
+            }
+
+            entry.pieces[ci][pi] = current;
+        }
+    }
+
+    state.accumulators[c] = entry.accumulator;
+    state.needs_refresh[c] = false;
+    state.computed[c] = true;
+}
+
 pub const NNUEStack = struct {
     states: [utils.max_game_moves + 1]NNUEState,
+    finny: FinnyTable,
     current: usize,
 
     pub fn init() NNUEStack {
         var s: NNUEStack = undefined;
         s.current = 0;
+        s.finny.reset();
         s.states[0].dirty = .{};
         s.states[0].king_squares = [_]u8{0} ** utils.num_colors;
         s.states[0].needs_refresh = [_]bool{false} ** utils.num_colors;
@@ -351,7 +430,7 @@ pub const NNUEStack = struct {
             }
 
             if (must_refresh) {
-                refreshPerspective(gs, &self.states[self.current], view);
+                refreshPerspective(gs, &self.states[self.current], &self.finny, view);
             } else {
                 var j = first;
                 while (j <= self.current) : (j += 1) {
@@ -362,25 +441,52 @@ pub const NNUEStack = struct {
     }
 };
 
+inline fn fusedUpdate(
+    comptime na: usize,
+    comptime ns: usize,
+    noalias dst: *Row,
+    noalias src: *const Row,
+    adds: [na]*const Row,
+    subs: [ns]*const Row,
+) void {
+    for (dst, src, 0..) |*d, s, i| {
+        var v = s;
+        inline for (adds) |r| v +%= r[i];
+        inline for (subs) |r| v -%= r[i];
+        d.* = v;
+    }
+}
+
 fn applyDelta(state: *NNUEState, parent: *const NNUEState, view: utils.Color) void {
     const c = @intFromEnum(view);
     const king_sq = state.king_squares[c];
-    const acc = &state.accumulators[c];
-    acc.* = parent.accumulators[c];
+    const d = &state.dirty;
 
-    for (state.dirty.subs[0..state.dirty.num_subs]) |s| {
-        acc.subFeature(featureIndex(view, king_sq, s.color, s.piece, s.sq));
+    var add_rows: [2]*const Row = undefined;
+    var sub_rows: [2]*const Row = undefined;
+    for (d.adds[0..d.num_adds], 0..) |a, i| {
+        add_rows[i] = weightRow(featureIndex(view, king_sq, a.color, a.piece, a.sq));
     }
-    for (state.dirty.adds[0..state.dirty.num_adds]) |a| {
-        acc.addFeature(featureIndex(view, king_sq, a.color, a.piece, a.sq));
+    for (d.subs[0..d.num_subs], 0..) |s, i| {
+        sub_rows[i] = weightRow(featureIndex(view, king_sq, s.color, s.piece, s.sq));
+    }
+
+    const dst = state.accumulators[c].vecs();
+    const src = parent.accumulators[c].constVecs();
+    switch (d.num_adds) {
+        inline 0, 1, 2 => |na| switch (d.num_subs) {
+            inline 0, 1, 2 => |ns| fusedUpdate(na, ns, dst, src, add_rows[0..na].*, sub_rows[0..ns].*),
+            else => unreachable,
+        },
+        else => unreachable,
     }
     state.computed[c] = true;
 }
 
 pub fn refreshStack(stack: *NNUEStack, gs: *const brd.GameState) void {
     const state = stack.top();
-    refreshPerspective(gs, state, .White);
-    refreshPerspective(gs, state, .Black);
+    refreshPerspective(gs, state, &stack.finny, .White);
+    refreshPerspective(gs, state, &stack.finny, .Black);
     state.dirty = .{};
 }
 
@@ -389,12 +495,63 @@ fn materialBucket(gs: *const brd.GameState) usize {
     return @min((piece_count -| 2) / 4, NUM_OUTPUT_BUCKETS - 1);
 }
 
-fn pairwise(acc: *const Accumulator, out: *[pairwise_size]u8) void {
-    for (0..pairwise_size) |i| {
-        const a: u16 = @intCast(std.math.clamp(acc.vals[i], 0, QA));
-        const b: u16 = @intCast(std.math.clamp(acc.vals[i + pairwise_size], 0, QA));
-        out[i] = @intCast((a * b) >> ft_shift);
+const nnz_words: usize = (l1_size + 63) / 64;
+const NnzMask = [nnz_words]u64;
+
+inline fn pairwise(
+    acc: *const Accumulator,
+    out: *align(cache_line) [l1_size]u8,
+    vec_offset: usize,
+    nnz: *NnzMask,
+) void {
+    const src = acc.constVecs();
+    const dst: *[num_l1_vecs]U8Vec = @ptrCast(out);
+
+    const zero: I16Vec = @splat(0);
+    const qa: I16Vec = @splat(QA);
+    const mask_type = std.meta.Int(.unsigned, vec_len);
+
+    for (0..num_pairwise_vecs) |v| {
+        const a = @min(@max(src[v], zero), qa);
+        const b = @min(@max(src[v + num_pairwise_vecs], zero), qa);
+
+        const prod: U16Vec = @as(U16Vec, @intCast(a)) * @as(U16Vec, @intCast(b));
+        const pack: U8Vec = @intCast(prod >> @as(U16Vec, @splat(ft_shift)));
+        dst[vec_offset + v] = pack;
+
+        const mask: mask_type = @bitCast(pack != @as(U8Vec, @splat(0)));
+        const base_bit = (vec_offset + v) * vec_len;
+        nnz[base_bit / 64] |= @as(u64, mask) << @intCast(base_bit & 63);
     }
+}
+
+inline fn l1Sparse(
+    ft_out: *align(cache_line) const [l1_size]u8,
+    nnz: *const NnzMask,
+    bucket: usize,
+    out: *[l2_size]i32,
+) void {
+    const V8i16 = @Vector(8, i16);
+    const V8i32 = @Vector(8, i32);
+    var acc_lo: V8i32 = @splat(0);
+    var acc_hi: V8i32 = @splat(0);
+
+    for (nnz, 0..) |word, word_idx| {
+        var bits = word;
+        while (bits != 0) {
+            const j = word_idx * 64 + @as(usize, @intCast(@ctz(bits)));
+            const w = &l1_weights_sparse[bucket][j];
+            const xv: V8i16 = @splat(@as(i16, ft_out[j]));
+            const lo_w: V8i16 = @intCast(@as(@Vector(8, i8), w[0..8].*));
+            const hi_w: V8i16 = @intCast(@as(@Vector(8, i8), w[8..16].*));
+            acc_lo += @as(V8i32, @intCast(lo_w * xv));
+            acc_hi += @as(V8i32, @intCast(hi_w * xv));
+            bits &= bits - 1;
+        }
+    }
+
+    out[0..8].* = acc_lo;
+    out[8..16].* = acc_hi;
 }
 
 pub fn evaluate(stack: *NNUEStack, side_to_move: utils.Color, gs: *const brd.GameState) i32 {
@@ -404,16 +561,13 @@ pub fn evaluate(stack: *NNUEStack, side_to_move: utils.Color, gs: *const brd.Gam
     const stm: usize = @intFromEnum(side_to_move);
     const nstm = stm ^ 1;
 
-    var ft_out: [l1_size]u8 = undefined;
-    pairwise(&state.accumulators[stm], ft_out[0..pairwise_size]);
-    pairwise(&state.accumulators[nstm], ft_out[pairwise_size..l1_size]);
+    var ft_out: [l1_size]u8 align(cache_line) = undefined;
+    var nnz = std.mem.zeroes(NnzMask);
+    pairwise(&state.accumulators[stm], &ft_out, 0, &nnz);
+    pairwise(&state.accumulators[nstm], &ft_out, num_pairwise_vecs, &nnz);
 
-    var sums = [_]i32{0} ** l2_size;
-    for (ft_out, 0..) |x, j| {
-        if (x == 0) continue;
-        const w = &net_weights.l1_weights[j][bucket];
-        for (0..l2_size) |o| sums[o] += @as(i32, x) * w[o];
-    }
+    var sums: [l2_size]i32 = undefined;
+    l1Sparse(&ft_out, &nnz, bucket, &sums);
 
     var hl2: [l2_in_size]f32 = undefined;
     for (0..l2_size) |o| {
@@ -422,14 +576,16 @@ pub fn evaluate(stack: *NNUEStack, side_to_move: utils.Color, gs: *const brd.Gam
         hl2[l2_size + o] = @min(x * x, 1.0);
     }
 
-    var hl3: [l3_size]f32 = l2_biases_f[bucket];
-    for (0..l2_in_size) |j| {
-        for (0..l3_size) |o| hl3[o] += l2_weights_f[bucket][j][o] * hl2[j];
+    const L3Vec = @Vector(l3_size, f32);
+    var l2_acc: L3Vec = l2_biases_f[bucket];
+    const l2w = &l2_weights_f[bucket];
+    inline for (0..l2_in_size) |j| {
+        l2_acc += @as(L3Vec, l2w[j]) * @as(L3Vec, @splat(hl2[j]));
     }
-    for (&hl3) |*v| v.* = std.math.clamp(v.*, 0.0, 1.0);
+    const hl3 = @min(@max(l2_acc, @as(L3Vec, @splat(0.0))), @as(L3Vec, @splat(1.0)));
 
     var dot: f32 = 0.0;
-    for (0..l3_size) |o| dot += l3_weights_f[bucket][o] * hl3[o];
+    inline for (0..l3_size) |o| dot += l3_weights_f[bucket][o] * hl3[o];
     const out = l3_biases_f[bucket] + dot;
 
     const scaled = @round(out * EVAL_SCALE);
