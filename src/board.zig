@@ -488,7 +488,7 @@ pub const GameState = struct {
         self.black_qs_rook_file = other.black_qs_rook_file;
         @memcpy(self.history[0..other.ply], other.history[0..other.ply]);
         self.nnue_stack.current = other.nnue_stack.current;
-        // self.nnue_stack.finny.reset();
+        self.nnue_stack.finny.reset();
         self.refreshNNUE();
     }
 
