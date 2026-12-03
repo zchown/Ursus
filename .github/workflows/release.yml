@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+env:
+  NET_NAME: Alkaid-1280.bin
+  NET_URL: https://raw.githubusercontent.com/zchown/UrsusNets/main/Alkaid-1280.bin
+
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -23,6 +27,14 @@ jobs:
           ZIG_DIR=$(find "$HOME/zig" -maxdepth 1 -type d -name "zig-*" | head -n 1)
           echo "$ZIG_DIR" >> $GITHUB_PATH
           "$ZIG_DIR/zig" version
+
+      - name: Download network
+        shell: bash
+        run: |
+          mkdir -p src/nets
+          curl -fsSL --retry 3 --retry-delay 2 "$NET_URL" -o "src/nets/$NET_NAME"
+          ls -la "src/nets/$NET_NAME"
+          test -s "src/nets/$NET_NAME"
 
       - name: Build all targets
         run: zig build release
