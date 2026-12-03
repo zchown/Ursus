@@ -726,7 +726,7 @@ pub const GameState = struct {
     }
 
     pub fn refreshNNUE(self: *GameState) void {
-        nnue.refreshAccumulator(self, self.nnue_stack.top());
+        nnue.refreshStack(&self.nnue_stack, self);
     }
 
     pub fn evaluateNNUE(self: *GameState) i32 {
