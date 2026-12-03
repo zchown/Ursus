@@ -584,10 +584,11 @@ pub fn evaluate(stack: *NNUEStack, side_to_move: utils.Color, gs: *const brd.Gam
     }
     const hl3 = @min(@max(l2_acc, @as(L3Vec, @splat(0.0))), @as(L3Vec, @splat(1.0)));
 
-    var dot: f32 = 0.0;
-    inline for (0..l3_size) |o| dot += l3_weights_f[bucket][o] * hl3[o];
-    const out = l3_biases_f[bucket] + dot;
+    const l3w: L3Vec = l3_weights_f[bucket];
+    const out = l3_biases_f[bucket] +
+        @reduce(.Add, l3w * hl3);
 
     const scaled = @round(out * EVAL_SCALE);
     return @intFromFloat(std.math.clamp(scaled, -32000.0, 32000.0));
 }
+
