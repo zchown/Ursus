@@ -55,7 +55,6 @@ pub fn resetHeuristics(self: *Searcher, total: bool) void {
     @memset(std.mem.asBytes(&self.low_ply_history), 0);
 
     if (total) {
-        @memset(std.mem.asBytes(&self.counter_moves), 0);
         @memset(std.mem.asBytes(&self.correction), 0);
         @memset(std.mem.asBytes(&self.np_white_correction), 0);
         @memset(std.mem.asBytes(&self.np_black_correction), 0);
@@ -187,11 +186,6 @@ pub fn updateQuietHistory(
     const depth_i32 = @as(i32, @intCast(depth));
     const bonus = historyBonus(depth_i32);
     const malus = historyMalus(depth_i32);
-
-    if (!is_null and self.ply >= 1) {
-        const last = self.move_history[self.ply - 1];
-        self.counter_moves[@intFromEnum(color)][last.from][last.to] = best_move;
-    }
 
     for (quiet_moves.slice()) |m| {
         const is_best = m.eql(best_move);

@@ -102,7 +102,6 @@ pub const Searcher = struct {
     history: [2][64][64]i32 = undefined,
     threat_history: [2][2][2][64][64]i32 = undefined,
     low_ply_history: [tp.low_ply_size][64][64]i16 = undefined,
-    counter_moves: [2][64][64]mvs.Move = undefined,
     continuation: *[12][64][12][64]i16 = undefined,
     capture_history: [2][7][64][7]i16 = undefined,
     root_node_counts: [64][64]u64 = undefined,
@@ -1344,12 +1343,6 @@ pub const Searcher = struct {
                         hist.quiet_lmr[@min(depth, 63)][@min(searched_moves, 63)];
 
                     if (improving) {
-                        reduction -= 1;
-                    }
-
-                    if (!last_move.isNull() and
-                        self.counter_moves[@intFromEnum(color)][last_move.from][last_move.to].eql(move))
-                    {
                         reduction -= 1;
                     }
 
