@@ -94,6 +94,7 @@ pub var lmr_noisy_div = Tunable(i32, .{ .min = 150, .max = 600, .hook = .noisy_l
 
 pub var se_margin = Tunable(i32, .{ .min = 50, .max = 500 }){ .value = 52 };
 pub var se_double_margin = Tunable(i32, .{ .min = 0, .max = 100 }){ .value = 37 };
+pub var se_triple_margin = Tunable(i32, .{ .min = 0, .max = 100 }){ .value = 50 };
 
 pub var history_div = Tunable(i32, .{ .min = 2048, .max = 8192 }){ .value = 4517 };
 pub var history_prune_mult = Tunable(i32, .{ .min = 512, .max = 8192 }){ .value = 1776 };
@@ -311,4 +312,3 @@ pub fn find(name: []const u8) ?TunableRef {
     }
     return null;
 }
-
